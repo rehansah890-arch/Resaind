@@ -1,40 +1,288 @@
-const MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-
-const SYSTEM_PROMPT =
-  "Kamu adalah asisten AI yang ramah dan membantu. " +
-  "Jawab dengan bahasa yang sama dengan pengguna, jelas, dan ringkas.";
-
-export default async function handler(req, res) {
-  if (req.method !== "POST") {
-    return res.status(405).json({ error: "Gunakan metode POST." });
-  }
-  const API_KEY = process.env.GEMINI_API_KEY;
-  if (!API_KEY) {
-    return res.status(500).json({ error: "GEMINI_API_KEY belum diisi di Vercel." });
-  }
-  try {
-    const { history } = req.body || {};
-    if (!Array.isArray(history) || history.length === 0) {
-      return res.status(400).json({ error: "Pesan kosong." });
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Asisten AI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    /* ===== Warna (otomatis ikut mode terang/gelap perangkat) ===== */
+    :root {
+      --bg: #ffffff;
+      --surface: #f4f4f5;
+      --border: #e4e4e7;
+      --text: #18181b;
+      --muted: #71717a;
+      --accent: #2563eb;
+      --user-bubble: #2563eb;
+      --user-text: #ffffff;
     }
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": API_KEY },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: history.slice(-20).map(m => ({
-          role: m.role === "user" ? "user" : "model",
-          parts: [{ text: m.text }],
-        })),
-      }),
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #18181b;
+        --surface: #27272a;
+        --border: #3f3f46;
+        --text: #f4f4f5;
+        --muted: #a1a1aa;
+        --accent: #60a5fa;
+        --user-bubble: #3b82f6;
+      }
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: "Inter", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ===== Header ===== */
+    header {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+    .logo {
+      width: 30px; height: 30px; border-radius: 8px;
+      background: var(--accent); color: #fff;
+      display: grid; place-items: center; font-size: 16px;
+    }
+    #newChat {
+      background: none; border: 1px solid var(--border); color: var(--text);
+      padding: 6px 12px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 14px;
+    }
+    #newChat:hover { background: var(--surface); }
+
+    /* ===== Area pesan ===== */
+    main { flex: 1; overflow-y: auto; }
+    #messages {
+      max-width: 760px; margin: 0 auto; padding: 24px 16px;
+      display: flex; flex-direction: column; gap: 18px;
+    }
+
+    .welcome { text-align: center; margin-top: 12vh; }
+    .welcome h1 { font-size: 26px; font-weight: 600; margin-bottom: 8px; }
+    .welcome p { color: var(--muted); }
+    .suggestions {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 10px; margin-top: 28px;
+    }
+    .suggestions button {
+      text-align: left; background: var(--surface); border: 1px solid var(--border);
+      color: var(--text); padding: 12px 14px; border-radius: 12px;
+      cursor: pointer; font: inherit; font-size: 14px;
+    }
+    .suggestions button:hover { border-color: var(--accent); }
+
+    .msg { display: flex; line-height: 1.6; font-size: 15px; }
+    .msg.user { justify-content: flex-end; }
+    .msg.user .bubble {
+      background: var(--user-bubble); color: var(--user-text);
+      padding: 10px 16px; border-radius: 18px 18px 4px 18px; max-width: 80%;
+      white-space: pre-wrap; word-wrap: break-word;
+    }
+    .msg.bot .bubble { max-width: 100%; word-wrap: break-word; }
+    .msg.bot .bubble p + p { margin-top: 10px; }
+    .msg.bot code {
+      background: var(--surface); padding: 2px 6px; border-radius: 4px; font-size: 13px;
+    }
+    .msg.bot pre {
+      background: var(--surface); border: 1px solid var(--border);
+      padding: 12px; border-radius: 10px; overflow-x: auto; margin: 10px 0;
+    }
+    .msg.bot pre code { background: none; padding: 0; }
+    .msg.error .bubble { color: #dc2626; }
+
+    /* Animasi "sedang mengetik" */
+    .typing span {
+      display: inline-block; width: 7px; height: 7px; margin-right: 4px;
+      border-radius: 50%; background: var(--muted);
+      animation: blink 1.2s infinite;
+    }
+    .typing span:nth-child(2) { animation-delay: .2s; }
+    .typing span:nth-child(3) { animation-delay: .4s; }
+    @keyframes blink { 0%, 80%, 100% { opacity: .3 } 40% { opacity: 1 } }
+
+    /* ===== Kotak input ===== */
+    footer { padding: 12px 16px 20px; }
+    form {
+      max-width: 760px; margin: 0 auto;
+      display: flex; align-items: flex-end; gap: 8px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 20px; padding: 8px 8px 8px 16px;
+    }
+    form:focus-within { border-color: var(--accent); }
+    textarea {
+      flex: 1; border: none; outline: none; resize: none; background: transparent;
+      color: var(--text); font: inherit; font-size: 15px; line-height: 1.5;
+      max-height: 160px; padding: 6px 0;
+    }
+    #sendBtn {
+      width: 38px; height: 38px; border-radius: 50%; border: none;
+      background: var(--accent); color: #fff; cursor: pointer; font-size: 18px;
+      flex-shrink: 0;
+    }
+    #sendBtn:disabled { opacity: .4; cursor: not-allowed; }
+    .note { text-align: center; color: var(--muted); font-size: 12px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand"><div class="logo">✦</div> Asisten AI</div>
+    <button id="newChat">+ Chat baru</button>
+  </header>
+
+  <main id="scroller">
+    <div id="messages"></div>
+  </main>
+
+  <footer>
+    <form id="chatForm">
+      <textarea id="input" rows="1" placeholder="Tulis pesan..."></textarea>
+      <button id="sendBtn" type="submit" disabled>↑</button>
+    </form>
+    <p class="note">AI bisa keliru. Periksa kembali informasi penting.</p>
+  </footer>
+
+  <script>
+    // ===== Ambil elemen dari halaman =====
+    const messagesEl = document.getElementById("messages");
+    const scroller   = document.getElementById("scroller");
+    const form       = document.getElementById("chatForm");
+    const input      = document.getElementById("input");
+    const sendBtn    = document.getElementById("sendBtn");
+
+    // Riwayat percakapan (dikirim ke server supaya AI ingat konteks)
+    let history = [];
+    let loading = false;
+
+    // ===== Tampilan awal (layar sambutan) =====
+    function showWelcome() {
+      messagesEl.innerHTML = `
+        <div class="welcome">
+          <h1>Halo! Ada yang bisa kubantu?</h1>
+          <p>Tanyakan apa saja, atau pilih salah satu ide di bawah.</p>
+          <div class="suggestions">
+            <button>Jelaskan cara kerja internet dengan sederhana</button>
+            <button>Buatkan ide caption Instagram untuk jualan kopi</button>
+            <button>Bantu aku menyusun jadwal belajar seminggu</button>
+            <button>Apa beda HTML, CSS, dan JavaScript?</button>
+          </div>
+        </div>`;
+      messagesEl.querySelectorAll(".suggestions button").forEach(btn => {
+        btn.onclick = () => sendMessage(btn.textContent);
+      });
+    }
+
+    // ===== Ubah teks AI (markdown sederhana) jadi HTML yang aman =====
+    function escapeHtml(text) {
+      return text.replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+    function formatText(text) {
+      let html = escapeHtml(text);
+      html = html.replace(/```\w*\n?([\s\S]*?)```/g, "<pre><code>$1</code></pre>"); // blok kode
+      html = html.replace(/`([^`]+)`/g, "<code>$1</code>");                          // kode pendek
+      html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");                  // tebal
+      return html.split(/\n{2,}/).map(p =>
+        p.startsWith("<pre>") ? p : `<p>${p.replace(/\n/g, "<br>")}</p>`
+      ).join("");
+    }
+
+    // ===== Tambahkan satu pesan ke layar =====
+    function addMessage(role, text) {
+      const welcome = messagesEl.querySelector(".welcome");
+      if (welcome) welcome.remove();
+
+      const msg = document.createElement("div");
+      msg.className = `msg ${role}`;
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+
+      if (role === "user") bubble.textContent = text;
+      else if (role === "typing") bubble.innerHTML = '<div class="typing"><span></span><span></span><span></span></div>';
+      else bubble.innerHTML = formatText(text);
+
+      if (role === "typing") msg.classList.add("bot");
+      msg.appendChild(bubble);
+      messagesEl.appendChild(msg);
+      scroller.scrollTop = scroller.scrollHeight;
+      return msg;
+    }
+
+    // ===== Kirim pesan ke server lalu tampilkan jawaban =====
+    async function sendMessage(text) {
+      text = text.trim();
+      if (!text || loading) return;
+
+      loading = true;
+      addMessage("user", text);
+      history.push({ role: "user", text });
+      input.value = "";
+      autoResize();
+      updateButton();
+
+      const typing = addMessage("typing", "");
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ history })
+        });
+        const data = await res.json();
+        typing.remove();
+
+        if (!res.ok) throw new Error(data.error || "Terjadi kesalahan.");
+        addMessage("bot", data.reply);
+        history.push({ role: "model", text: data.reply });
+      } catch (err) {
+        typing.remove();
+        addMessage("error", "⚠️ " + err.message);
+        history.pop(); // buang pesan yang gagal supaya bisa dikirim ulang
+      }
+
+      loading = false;
+      updateButton();
+      input.focus();
+    }
+
+    // ===== Perilaku kotak input =====
+    function autoResize() {
+      input.style.height = "auto";
+      input.style.height = input.scrollHeight + "px";
+    }
+    function updateButton() {
+      sendBtn.disabled = loading || !input.value.trim();
+    }
+
+    input.addEventListener("input", () => { autoResize(); updateButton(); });
+    input.addEventListener("keydown", e => {
+      // Enter = kirim, Shift+Enter = baris baru
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage(input.value);
+      }
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error?.message || "Gagal menghubungi Gemini.");
-    const parts = data.candidates?.[0]?.content?.parts || [];
-    const reply = parts.map(p => p.text || "").join("") || "(Tidak ada jawaban)";
-    return res.status(200).json({ reply });
-  } catch (err) {
-    return res.status(500).json({ error: err.message });
-  }
-}
+    form.addEventListener("submit", e => {
+      e.preventDefault();
+      sendMessage(input.value);
+    });
+    document.getElementById("newChat").onclick = () => {
+      history = [];
+      showWelcome();
+    };
+
+    showWelcome();
+  </script>
+</body>
+</html>
